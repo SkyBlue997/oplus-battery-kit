@@ -1,5 +1,4 @@
 #include "detect.h"
-#include "dtbo.h"
 
 const char *mode_name(avb_mode m)
 {
@@ -33,29 +32,10 @@ static tri read_avb_flag(const char *sub)
     return r;
 }
 
-/* 遗留痕迹：dtb 根节点 model 里被追加过标记，或 /data 下有其他工具目录 */
-int detect_dtbo_dirty(const uint8_t *img, size_t len)
-{
-    if (!img || !len) return 0;
-    dtbo_t *d = dtbo_parse(img, len);
-    if (!d) return 0;
-    int dirty = 0;
-    for (int i = 0; i < d->n && !dirty; i++) {
-        fdt_t *f = dtbo_fdt(d, i);
-        if (!f) continue;
-        fdt_prop *m = fdt_getprop(f->root, "model");
-        if (!m || !m->len) continue;
-        char *s = xstrndup((const char *)m->data, m->len);
-        if (strstr(s, "obk_")) dirty = 1;
-        free(s);
-    }
-    dtbo_free(d);
-    return dirty;
-}
-
-void detect_run(const uint8_t *img, size_t len, detect_t *out)
+void detect_run(const uint8_t *img, size_t len, int dirty, detect_t *out)
 {
     memset(out, 0, sizeof(*out));
+    out->snapshot_dirty = dirty;
 
     out->verification = read_avb_flag("verification");
     out->verity       = read_avb_flag("verity");
@@ -84,9 +64,8 @@ void detect_run(const uint8_t *img, size_t len, detect_t *out)
     buf_u8(&bl, 0);
     out->bl_state = (char *)bl.data;
 
-    int bl_locked = 0;
-    if (locked && str_eq(locked, "1")) bl_locked = 1;
-    if (vbs && (str_eq(vbs, "green") || str_eq(vbs, "yellow"))) bl_locked = 1;
+    if (locked && str_eq(locked, "1")) out->bl_locked = 1;
+    if (vbs && (str_eq(vbs, "green") || str_eq(vbs, "yellow"))) out->bl_locked = 1;
     free(locked); free(vbs);
 
     /* dtbo 形态 */
@@ -94,35 +73,29 @@ void detect_run(const uint8_t *img, size_t len, detect_t *out)
     if (img && len) {
         if (avb_probe(img, len, &lay) == 0) out->dtbo_form = lay.form;
         else out->dtbo_form = AVB_FORM_NONE;
-        out->snapshot_dirty = detect_dtbo_dirty(img, len);
     } else {
         out->dtbo_form = AVB_FORM_NONE;
     }
 
     /* 判定表 */
-    if (bl_locked) {
-        out->mode = MODE_BLOCKED;
-        out->mode_locked = 1;
-        out->block_reason = xstrdup(
-            "引导程序处于锁定状态，与本模块前提不符。锁定状态下写坏 dtbo "
-            "无法用 fastboot 回刷，拒绝写入。");
-    } else if (out->verification == TRI_NO) {
+    if (out->bl_locked)
+        buf_printf(&note, "引导参数显示已锁定。若是隐藏 root 的工具伪造的可以忽略；"
+                          "若确实锁定，写坏 dtbo 后无法用 fastboot 回刷; ");
+    if (out->verification == TRI_NO) {
         if (out->dtbo_form == AVB_FORM_FOOTER) {
             out->mode = MODE_SELFSIGN;
             out->mode_locked = 0;
-            out->requires_stock = 0;
         } else {
             out->mode = MODE_RAW;
             out->mode_locked = 1;
-            out->requires_stock = 0;
             buf_printf(&note, "dtbo 无 AVB footer，直接裸写; ");
         }
     } else {
         /* 校验开启或未知，一律保守走免解拼接 */
         if (out->dtbo_form == AVB_FORM_FOOTER) {
+            /* 分区若是原厂内容，自带的 vbmeta 就是官方那一份，不需要另外提供镜像 */
             out->mode = MODE_GRAFT;
             out->mode_locked = 1;
-            out->requires_stock = 1;
         } else {
             out->mode = MODE_BLOCKED;
             out->mode_locked = 1;
@@ -152,11 +125,9 @@ void detect_json(const detect_t *d, buf_t *b)
     buf_printf(b, "  \"dtbo_form\": \"%s\",\n", avb_form_name(d->dtbo_form));
     buf_printf(b, "  \"mode\": \"%s\",\n", mode_name(d->mode));
     buf_printf(b, "  \"mode_locked\": %s,\n", d->mode_locked ? "true" : "false");
-    buf_printf(b, "  \"requires_stock\": %s,\n", d->requires_stock ? "true" : "false");
     buf_printf(b, "  \"spoof_detected\": %s,\n", d->spoof_detected ? "true" : "false");
+    buf_printf(b, "  \"bl_locked\": %s,\n", d->bl_locked ? "true" : "false");
     buf_printf(b, "  \"snapshot_dirty\": %s,\n", d->snapshot_dirty ? "true" : "false");
-    buf_printf(b, "  \"fastboot_rescue\": %s,\n",
-               d->mode == MODE_BLOCKED ? "false" : "true");
     buf_printf(b, "  \"bl_state\": ");
     json_escape(b, d->bl_state);
     buf_printf(b, ",\n  \"note\": ");

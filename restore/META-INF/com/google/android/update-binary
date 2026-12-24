@@ -3,13 +3,13 @@
 #  obk-restore - 把内置存储里的原厂 dtbo 备份写回分区
 #
 #  自包含，不依赖任何管理器。可在第三方 recovery 中直接刷入。
-#  备份由主模块安装时导出到 /sdcard/obk_backup/。
+#  备份由主模块导出到内置存储的 obk_backup 目录。
 # ============================================================================
 
 OUTFD=$2
 ui_print() { echo "ui_print $1" > /proc/self/fd/$OUTFD; echo "ui_print" > /proc/self/fd/$OUTFD; }
 bar()      { ui_print "-------------------------------------------------"; }
-fail()     { ui_print " "; ui_print "  $1"; ui_print "  未写入任何内容"; ui_print " "; exit 1; }
+fail()     { ui_print " "; ui_print "  $1"; [ -n "$2" ] && ui_print "  $2"; ui_print "  未写入任何内容"; ui_print " "; exit 1; }
 
 ui_print " "
 ui_print "  obk-restore"
@@ -22,80 +22,88 @@ bar
 mount /data 2>/dev/null
 mount /sdcard 2>/dev/null
 
-DIRS="/sdcard/obk_backup /data/media/0/obk_backup /storage/emulated/0/obk_backup"
 BDIR=""
-for d in $DIRS; do
+for d in /sdcard/obk_backup /data/media/0/obk_backup /storage/emulated/0/obk_backup; do
     [ -d "$d" ] && BDIR="$d" && break
 done
-[ -n "$BDIR" ] || fail "找不到备份目录 obk_backup"
+[ -n "$BDIR" ] || fail "找不到备份目录 obk_backup" "若数据分区未解密，请先在 recovery 里输入锁屏密码"
 ui_print "  备份目录: $BDIR"
 
 # ---- 分区 ----
 SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null)
 [ -n "$SLOT" ] || SLOT=$(grep -o 'androidboot.slot_suffix=[^ ]*' /proc/cmdline 2>/dev/null | cut -d= -f2)
+[ -n "$SLOT" ] || SLOT=$(sed -n 's/^androidboot.slot_suffix = "\(.*\)"/\1/p' /proc/bootconfig 2>/dev/null)
 PART="/dev/block/bootdevice/by-name/dtbo${SLOT}"
 [ -e "$PART" ] || PART="/dev/block/by-name/dtbo${SLOT}"
 [ -e "$PART" ] || fail "找不到 dtbo 分区"
 ui_print "  目标分区: $PART"
-
 PSIZE=$(blockdev --getsize64 "$PART" 2>/dev/null)
 [ -n "$PSIZE" ] || PSIZE=0
 
-# ---- 选备份：优先匹配当前系统指纹，其次挑最新 ----
-FP=$(getprop ro.build.fingerprint 2>/dev/null)
-TAG=$(echo "$FP" | tr -c 'A-Za-z0-9' '_' | cut -c1-40)
-
-IMG=""
-if [ -n "$TAG" ]; then
-    for f in "$BDIR"/dtbo_*_"$TAG".img; do
-        [ -f "$f" ] && IMG="$f" && break
-    done
-fi
-if [ -z "$IMG" ]; then
-    for f in "$BDIR"/dtbo_*.img; do
-        [ -f "$f" ] && IMG="$f"
-    done
-    if [ -n "$IMG" ]; then
-        ui_print "  未找到与当前系统版本匹配的备份"
-        ui_print "  将使用目录里最后一份，请自行确认版本是否对应"
+# 分区里没有本模块的标记，说明它已经是官方内容（例如刚更新过系统），
+# 这时回刷旧备份反而会造成版本错配。先把 NUL 换成换行再搜，
+# 有的 grep 遇到二进制里的 NUL 会截断整行；连 __symbols__ 都搜不到则说明工具不可用，跳过此项。
+FORCE=0
+[ -e "$BDIR/force" ] && FORCE=1 && ui_print "  发现 force 文件，跳过版本检查"
+if [ "$FORCE" -eq 0 ]; then
+    ANY=$(tr '\000' '\n' < "$PART" 2>/dev/null | grep -c '__symbols__')
+    MARK=$(tr '\000' '\n' < "$PART" 2>/dev/null | grep -c ' obk_[0-9]')
+    if [ "${ANY:-0}" -gt 0 ] && [ "${MARK:-0}" -eq 0 ]; then
+        ui_print "  当前分区没有本模块的改动，多半是系统更新后的官方内容。"
+        ui_print "  若确认要回刷，请在备份目录里新建一个名为 force 的空文件再试。"
+        fail "不需要还原"
     fi
 fi
-[ -n "$IMG" ] || fail "备份目录里没有 dtbo 镜像"
+
+# ---- 选备份 ----
+# 主模块每次写入都会记下对应的是哪一份备份，按它来最可靠
+CONF=/data/obk/restore.conf
+IMG=""; WHY=""; WANT=""
+if [ -f "$CONF" ]; then
+    f=$(sed -n 's/^file=//p' "$CONF"); s=$(sed -n 's/^slot=//p' "$CONF")
+    if [ -n "$f" ] && [ "$s" = "$SLOT" ] && [ -f "$BDIR/$f" ]; then
+        IMG="$BDIR/$f"; WHY="与最近一次写入对应"
+        WANT=$(sed -n 's/^md5=//p' "$CONF")
+    fi
+fi
+if [ -z "$IMG" ]; then
+    N=0
+    for f in "$BDIR"/dtbo_*.img; do [ -f "$f" ] && N=$((N + 1)) && LAST="$f"; done
+    [ "$N" -gt 0 ] || fail "备份目录里没有 dtbo 镜像"
+    if [ "$N" -gt 1 ]; then
+        ui_print "  目录里有 $N 份备份，无法判断哪一份对应当前系统:"
+        for f in "$BDIR"/dtbo_*.img; do ui_print "    $(basename "$f")"; done
+        fail "请只保留与当前系统版本对应的一份后重刷" "也可以在电脑上用 fastboot 回刷"
+    fi
+    IMG="$LAST"; WHY="目录里唯一的一份，请自行确认版本对应"
+fi
 ui_print "  备份文件: $(basename "$IMG")"
+ui_print "  选择依据: $WHY"
 
 # ---- 校验 ----
 SZ=$(wc -c < "$IMG" 2>/dev/null | tr -d ' ')
 ui_print "  大小: $SZ 字节 (分区 $PSIZE)"
-[ "$SZ" -gt 0 ] || fail "备份文件为空"
-if [ "$PSIZE" -gt 0 ] && [ "$SZ" -gt "$PSIZE" ]; then
-    fail "备份比分区大，拒绝写入"
-fi
-
-if [ -f "$IMG.md5" ]; then
-    WANT=$(cat "$IMG.md5" | tr -d ' \n')
-    HAVE=$(md5sum "$IMG" | awk '{print $1}')
-    if [ "$WANT" != "$HAVE" ]; then
-        fail "备份文件 MD5 不符，可能已损坏"
-    fi
+[ "${SZ:-0}" -gt 0 ] || fail "备份文件为空"
+[ "$PSIZE" -gt 0 ] && [ "$SZ" -gt "$PSIZE" ] && fail "备份比分区大，拒绝写入"
+[ "$(head -c 4 "$IMG" | od -An -tx1 | tr -d ' \n')" = "d7b7ab1e" ] || fail "备份文件不是 dtbo 镜像"
+[ -n "$WANT" ] || { [ -f "$IMG.md5" ] && WANT=$(head -c 32 "$IMG.md5"); }
+SRC=$(md5sum "$IMG" | awk '{print $1}')
+if [ -n "$WANT" ]; then
+    [ "$WANT" = "$SRC" ] || fail "备份文件 MD5 不符，可能已损坏"
     ui_print "  MD5 校验通过"
 fi
 
 bar
 ui_print "  正在写入，请勿关机"
-dd if="$IMG" of="$PART" 2>/dev/null || fail "写入失败"
+dd if="$IMG" of="$PART" bs=65536 2>/dev/null || { ui_print "  写入失败，请重试或用 fastboot 回刷"; exit 1; }
 sync
 
 # ---- 回读比对 ----
-# 按块读再截断，避免 bs=1 造成的逐字节系统调用（分区级数据会慢到分钟量级）
 BACK=$(dd if="$PART" bs=65536 2>/dev/null | head -c "$SZ" | md5sum | awk '{print $1}')
-SRC=$(md5sum "$IMG" | awk '{print $1}')
 if [ "$BACK" != "$SRC" ]; then
     ui_print "  回读比对不一致，请重试或用 fastboot 回刷"
     exit 1
 fi
-
-# 清掉主模块记录的分区指纹，避免开机自检误报
-rm -f /data/obk/dtbo.md5 2>/dev/null
 
 bar
 ui_print " "

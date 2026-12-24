@@ -89,6 +89,18 @@ static void rules_remove(ruleset *rs, const char *id)
     }
 }
 
+/* 设备树规范允许的名字字符，外加路径分隔与通配。
+   快照文件以空格分隔，混进空白的名字存进去就读不回来，必须在这里挡住 */
+static int name_ok(const char *s)
+{
+    if (!s || !*s) return 0;
+    for (; *s; s++)
+        if (!isalnum((unsigned char)*s) && !strchr(",._+-?#@/*", *s)) return 0;
+    return 1;
+}
+
+/* 返回 0 成功，-1 读不到文件，-2 有语法错误。
+   有错就整份不用：只应用一半规则，比完全不应用更危险。 */
 static int parse_file(ruleset *rs, const char *path)
 {
     buf_t b;
@@ -98,7 +110,7 @@ static int parse_file(ruleset *rs, const char *path)
     rule_sec    *sec = NULL;
     rule_target *tgt = NULL;
     char        *s   = (char *)b.data;
-    int          line = 0;
+    int          line = 0, bad = 0;
 
     while (s && *s) {
         char *nl = strchr(s, '\n');
@@ -111,11 +123,12 @@ static int parse_file(ruleset *rs, const char *path)
 
         if (L[0] == '[') {
             char *end = strchr(L, ']');
-            if (!end) { warn("%s:%d 段头缺少 ]", path, line); goto next; }
+            if (!end) { err("%s:%d 段头缺少 ]", path, line); bad++; goto next; }
             *end = 0;
             char *id = L + 1;
             int force = 0;
             if (*id == '!') { force = 1; id++; }
+            if (!*id) { err("%s:%d 段名为空", path, line); bad++; goto next; }
             rules_remove(rs, id);          /* 机型文件整段覆盖 */
             sec = xcalloc(1, sizeof(rule_sec));
             sec->id     = xstrdup(id);
@@ -128,7 +141,7 @@ static int parse_file(ruleset *rs, const char *path)
             tgt = NULL;
             goto next;
         }
-        if (!sec) { warn("%s:%d 段外指令被忽略", path, line); goto next; }
+        if (!sec) { err("%s:%d 指令不在任何段里", path, line); bad++; goto next; }
 
         char *sp = L;
         while (*sp && !isspace((unsigned char)*sp)) sp++;
@@ -150,6 +163,7 @@ static int parse_file(ruleset *rs, const char *path)
         else if (str_eq(kw, "force"))     sec->force = 1;
         else if (str_eq(kw, "reboot"))    sec->reboot = str_eq(rest, "no") ? 0 : 1;
         else if (str_eq(kw, "kind"))      sec->runtime = str_eq(rest, "runtime");
+        else if (str_eq(kw, "witness"))   sec->witness = 1;
         else if (str_eq(kw, "node")) {
             tgt = target_new(sec);
             tgt->label = xstrdup(rest[0] == '&' ? rest + 1 : rest);
@@ -165,20 +179,23 @@ static int parse_file(ruleset *rs, const char *path)
             if (tgt) dupset(&tgt->match, rest);
         }
         else if (str_eq(kw, "read")) {
-            if (!tgt) { warn("%s:%d read 出现在 node 之前", path, line); goto next; }
+            if (!tgt) { err("%s:%d read 出现在 node 之前", path, line); bad++; goto next; }
             /* read $uv = prop */
             char *eq = strchr(rest, '=');
-            if (!eq) { warn("%s:%d read 缺少 =", path, line); goto next; }
+            if (!eq) { err("%s:%d read 缺少 =", path, line); bad++; goto next; }
             *eq = 0;
             char *v = str_trim(rest);
             if (*v == '$') v++;
+            if (!name_ok(v) || !name_ok(str_trim(eq + 1))) { err("%s:%d read 语法错误", path, line); bad++; goto next; }
             rule_op *o = op_new(tgt, OP_READ, line);
             o->var  = xstrdup(v);
             o->name = xstrdup(str_trim(eq + 1));
         }
-        else if (str_eq(kw, "set") || str_eq(kw, "each") || str_eq(kw, "verify")) {
-            if (!tgt) { warn("%s:%d %s 出现在 node 之前", path, line, kw); goto next; }
-            op_kind k = str_eq(kw, "set") ? OP_SET :
+        else if (str_eq(kw, "set") || str_eq(kw, "set?") ||
+                 str_eq(kw, "each") || str_eq(kw, "verify")) {
+            if (!tgt) { err("%s:%d %s 出现在 node 之前", path, line, kw); bad++; goto next; }
+            op_kind k = str_eq(kw, "set")  ? OP_SET :
+                        str_eq(kw, "set?") ? OP_SET_OPT :
                         str_eq(kw, "each") ? OP_EACH : OP_VERIFY;
             char *r2 = rest;
             if (k == OP_VERIFY) {
@@ -188,20 +205,24 @@ static int parse_file(ruleset *rs, const char *path)
             }
             rule_op *o = op_new(tgt, k, line);
             split_assign(r2, &o->node_rel, &o->name, &o->value);
-            if (!o->name || !o->value)
-                warn("%s:%d %s 语法错误", path, line, kw);
+            if (!name_ok(o->name) || (o->node_rel && !name_ok(o->node_rel)) || !o->value || !*o->value) {
+                err("%s:%d %s 语法错误", path, line, kw);
+                bad++;
+            }
         }
         else if (str_eq(kw, "rm") || str_eq(kw, "rm?")) {
-            if (!tgt) { warn("%s:%d rm 出现在 node 之前", path, line); goto next; }
+            if (!tgt) { err("%s:%d rm 出现在 node 之前", path, line); bad++; goto next; }
+            /* 路径为空会变成删除整个目标节点 */
+            if (!name_ok(rest)) { err("%s:%d rm 路径无效", path, line); bad++; goto next; }
             rule_op *o = op_new(tgt, str_eq(kw, "rm") ? OP_RM : OP_RM_OPT, line);
             o->name = xstrdup(rest);
         }
-        else warn("%s:%d 未知指令 %s", path, line, kw);
+        else { err("%s:%d 未知指令 %s", path, line, kw); bad++; }
 next:
         s = nl ? nl + 1 : NULL;
     }
     buf_free(&b);
-    return 0;
+    return bad ? -2 : 0;
 }
 
 ruleset *rules_load(const char *dir, const char *device)
@@ -217,8 +238,9 @@ ruleset *rules_load(const char *dir, const char *device)
         char fn[256];
         snprintf(fn, sizeof(fn), "%s.rule", device);
         char *d = path_join(dir, fn);
-        if (file_exists(d)) parse_file(rs, d);
+        int rc = file_exists(d) ? parse_file(rs, d) : 0;
         free(d);
+        if (rc != 0) { rules_free(rs); return NULL; }
     }
     return rs;
 }
@@ -397,6 +419,10 @@ void snap_free(snapshot *s)
         free(it->path); free(it->name); free(it->data); free(it);
         it = n;
     }
+    if (s->ident) {
+        for (int i = 0; i < s->entries; i++) free(s->ident[i]);
+        free(s->ident);
+    }
     free(s->fingerprint); free(s->device); free(s->source);
     free(s);
 }
@@ -430,12 +456,14 @@ static snap_item *snap_add(snapshot *s, int entry, const char *path,
 int snap_save(const snapshot *s, const char *path)
 {
     buf_t b; buf_init(&b);
-    buf_printf(&b, "# obk-snapshot v1\n");
+    buf_printf(&b, "# obk-snapshot v2\n");
     buf_printf(&b, "meta fingerprint %s\n", s->fingerprint);
     buf_printf(&b, "meta device %s\n", s->device);
     buf_printf(&b, "meta source %s\n", s->source);
     buf_printf(&b, "meta partsize %llu\n", (unsigned long long)s->partsize);
     buf_printf(&b, "meta entries %d\n", s->entries);
+    for (int i = 0; s->ident && i < s->entries; i++)
+        if (s->ident[i]) buf_printf(&b, "ident %d %s\n", i, s->ident[i]);
     for (snap_item *it = s->items; it; it = it->next) {
         if (it->is_tree) {
             buf_printf(&b, "tree %d %s ", it->entry, it->path);
@@ -446,10 +474,13 @@ int snap_save(const snapshot *s, const char *path)
         else b64_encode(it->data, it->len, &b);
         buf_u8(&b, '\n');
     }
-    int rc = file_write(path, b.data, b.len);
+    int rc = file_replace(path, b.data, b.len);
     buf_free(&b);
     return rc;
 }
+
+/* 条目数来自文件内容，分配前先限制在合理范围 */
+#define SNAP_MAX_ENTRIES 4096
 
 snapshot *snap_load(const char *path)
 {
@@ -473,8 +504,21 @@ snapshot *snap_load(const char *path)
                     else if (str_eq(k, "device"))      dupset(&s->device, v);
                     else if (str_eq(k, "source"))      dupset(&s->source, v);
                     else if (str_eq(k, "partsize"))    s->partsize = strtoull(v, NULL, 10);
-                    else if (str_eq(k, "entries"))     s->entries = atoi(v);
+                    else if (str_eq(k, "entries") && !s->ident) {
+                        int n = atoi(v);
+                        s->entries = (n > 0 && n <= SNAP_MAX_ENTRIES) ? n : 0;
+                    }
                 }
+            } else if (str_startswith(L, "ident ")) {
+                int nf = 0;
+                char **v = str_split(L, ' ', &nf);
+                int idx = nf == 3 ? atoi(v[1]) : -1;
+                if (idx >= 0 && idx < s->entries) {
+                    if (!s->ident) s->ident = xcalloc((size_t)s->entries, sizeof(char *));
+                    free(s->ident[idx]);
+                    s->ident[idx] = xstrdup(v[2]);
+                }
+                str_split_free(v, nf);
             } else if (str_startswith(L, "prop ") || str_startswith(L, "tree ")) {
                 int is_tree = L[0] == 't';
                 int nf = 0;
@@ -546,6 +590,12 @@ snapshot *prof_snapshot(ruleset *rs, dtbo_t *d, const char *fp,
                         const char *dev, const char *src, uint64_t partsize)
 {
     snapshot *s = snap_new(fp, dev, src, partsize, d->n);
+    s->ident = xcalloc((size_t)(d->n ? d->n : 1), sizeof(char *));
+    for (int i = 0; i < d->n; i++) {
+        char id[33];
+        prof_entry_ident(d, i, id);
+        s->ident[i] = xstrdup(id);
+    }
 
     for (rule_sec *sec = rs->secs; sec; sec = sec->next) {
         if (sec->runtime) continue;
@@ -556,7 +606,8 @@ snapshot *prof_snapshot(ruleset *rs, dtbo_t *d, const char *fp,
                 if (resolve_target(d, i, t, &sc) != 0) continue;
                 for (rule_op *o = t->ops; o; o = o->next) {
                     switch (o->kind) {
-                    case OP_SET: {
+                    case OP_SET:
+                    case OP_SET_OPT: {
                         fdt_node *n = fdt_walk(sc.node, o->node_rel);
                         if (n) record_prop(s, &sc, n, o->name);
                         break;
@@ -600,15 +651,66 @@ snapshot *prof_snapshot(ruleset *rs, dtbo_t *d, const char *fp,
     return s;
 }
 
+/* ------------------------------------------------------ 条目身份 -------- */
+
+void prof_entry_ident(dtbo_t *d, int i, char out[33])
+{
+    buf_t b; buf_init(&b);
+    dtbo_entry *e = &d->ent[i];
+    buf_be32(&b, e->id); buf_be32(&b, e->rev);
+    for (int k = 0; k < 4; k++) buf_be32(&b, e->custom[k]);
+    fdt_t *f = dtbo_fdt(d, i);
+    /* model 会被各种工具追加标记，不能参与 */
+    for (fdt_prop *p = f ? f->root->props : NULL; p; p = p->next) {
+        if (str_eq(p->name, "model")) continue;
+        buf_append(&b, p->name, strlen(p->name) + 1);
+        buf_be32(&b, p->len);
+        buf_append(&b, p->data, p->len);
+    }
+    uint8_t h[16];
+    md5(b.data, b.len, h);
+    md5_hex(h, out);
+    buf_free(&b);
+}
+
+/* 给 n 个身份各找一个 dtbo 条目。身份相同的按出现次序一一对应。
+   成功返回下标数组，需 free；对不上返回 NULL */
+static int *map_idents(char **ident, int n, dtbo_t *d)
+{
+    if (n != d->n) return NULL;
+    int  *map  = xcalloc((size_t)(n ? n : 1), sizeof(int));
+    char *used = xcalloc((size_t)(n ? n : 1), 1);
+    char (*cur)[33] = xcalloc((size_t)(n ? n : 1), 33);
+    for (int i = 0; i < n; i++) prof_entry_ident(d, i, cur[i]);
+    int ok = 1;
+    for (int k = 0; k < n && ok; k++) {
+        int hit = -1;
+        for (int i = 0; i < n && hit < 0; i++)
+            if (!used[i] && str_eq(ident[k], cur[i])) hit = i;
+        if (hit < 0) ok = 0;
+        else { used[hit] = 1; map[k] = hit; }
+    }
+    free(used); free(cur);
+    if (!ok) { free(map); return NULL; }
+    return map;
+}
+
 int prof_restore_baseline(snapshot *s, dtbo_t *d)
 {
+    int *map = NULL;
+    if (s->ident) {
+        map = map_idents(s->ident, s->entries, d);
+        if (!map) return -1;
+    } else if (s->entries != d->n) return -1;   /* 旧格式只能按下标，数量不同必然不对 */
+
     int touched = 0;
     /* 先还原属性，再还原子树，避免子树被后续属性写入影响 */
     for (int pass = 0; pass < 2; pass++) {
         for (snap_item *it = s->items; it; it = it->next) {
             if ((pass == 0) == (it->is_tree != 0)) continue;
             if (it->entry < 0 || it->entry >= d->n) continue;
-            fdt_t *f = dtbo_fdt(d, it->entry);
+            int e = map ? map[it->entry] : it->entry;
+            fdt_t *f = dtbo_fdt(d, e);
             if (!f) continue;
 
             if (it->is_tree) {
@@ -621,7 +723,7 @@ int prof_restore_baseline(snapshot *s, dtbo_t *d)
                 free(parent);
                 if (!pn) continue;
                 if (fdt_subtree_load(pn, it->data, it->len)) {
-                    dtbo_touch(d, it->entry);
+                    dtbo_touch(d, e);
                     touched++;
                 }
             } else {
@@ -629,17 +731,131 @@ int prof_restore_baseline(snapshot *s, dtbo_t *d)
                 if (!n) continue;
                 fdt_prop *cur = fdt_getprop(n, it->name);
                 if (!it->data) {
-                    if (cur) { fdt_delprop(n, it->name); dtbo_touch(d, it->entry); touched++; }
+                    if (cur) { fdt_delprop(n, it->name); dtbo_touch(d, e); touched++; }
                 } else if (!cur || cur->len != it->len ||
                            memcmp(cur->data, it->data, it->len) != 0) {
                     fdt_setprop(n, it->name, it->data, (uint32_t)it->len);
-                    dtbo_touch(d, it->entry);
+                    dtbo_touch(d, e);
                     touched++;
                 }
             }
         }
     }
+    free(map);
     return touched;
+}
+
+/* ------------------------------------------------------ 改动标记 -------- */
+
+#define MARK " obk_"
+
+int prof_has_marker(dtbo_t *d)
+{
+    for (int i = 0; i < d->n; i++) {
+        fdt_t *f = dtbo_fdt(d, i);
+        fdt_prop *m = f ? fdt_getprop(f->root, "model") : NULL;
+        if (!m || !m->len) continue;
+        char *s = xstrndup((const char *)m->data, m->len);
+        int hit = strstr(s, MARK) != NULL;
+        free(s);
+        if (hit) return 1;
+    }
+    return 0;
+}
+
+int prof_strip_marker(dtbo_t *d)
+{
+    int n = 0;
+    for (int i = 0; i < d->n; i++) {
+        fdt_t *f = dtbo_fdt(d, i);
+        fdt_prop *m = f ? fdt_getprop(f->root, "model") : NULL;
+        if (!m || !m->len) continue;
+        char *s = xstrndup((const char *)m->data, m->len);
+        char *mk = strstr(s, MARK);
+        if (mk) {
+            *mk = 0;
+            fdt_setprop(f->root, "model", s, (uint32_t)strlen(s) + 1);
+            dtbo_touch(d, i);
+            n++;
+        }
+        free(s);
+    }
+    return n;
+}
+
+void prof_add_marker(dtbo_t *d)
+{
+    prof_strip_marker(d);
+    for (int i = 0; i < d->n; i++) {
+        if (!d->ent[i].modified) continue;
+        fdt_t *f = dtbo_fdt(d, i);
+        if (!f) continue;
+        fdt_prop *m = fdt_getprop(f->root, "model");
+        buf_t b; buf_init(&b);
+        if (m && m->len) {
+            char *s = xstrndup((const char *)m->data, m->len);
+            buf_append(&b, s, strlen(s));
+            free(s);
+        }
+        buf_printf(&b, MARK "%d", i);
+        buf_u8(&b, 0);
+        fdt_setprop(f->root, "model", b.data, (uint32_t)b.len);
+        buf_free(&b);
+    }
+}
+
+int prof_looks_modified(ruleset *rs, dtbo_t *d, const char *dev)
+{
+    for (rule_sec *s = rs->secs; s; s = s->next) {
+        if (s->runtime || !s->witness || !rules_applies(s, dev)) continue;
+        if (prof_section_active(s, d)) return 1;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------ 内容比较 -------- */
+
+static int node_same(fdt_node *a, fdt_node *b, int is_root)
+{
+    int na = 0, nb = 0;
+    for (fdt_prop *p = a->props; p; p = p->next) {
+        if (is_root && str_eq(p->name, "model")) continue;
+        fdt_prop *q = fdt_getprop(b, p->name);
+        if (!q || q->len != p->len || memcmp(q->data, p->data, p->len) != 0) return 0;
+        na++;
+    }
+    for (fdt_prop *p = b->props; p; p = p->next)
+        if (!(is_root && str_eq(p->name, "model"))) nb++;
+    if (na != nb) return 0;
+    na = nb = 0;
+    for (fdt_node *c = a->children; c; c = c->next) {
+        fdt_node *q = fdt_child(b, c->name);
+        if (!q || !node_same(c, q, 0)) return 0;
+        na++;
+    }
+    for (fdt_node *c = b->children; c; c = c->next) nb++;
+    return na == nb;
+}
+
+int prof_diff(dtbo_t *a, dtbo_t *b)
+{
+    char **id = xcalloc((size_t)(a->n ? a->n : 1), sizeof(char *));
+    for (int i = 0; i < a->n; i++) {
+        char h[33];
+        prof_entry_ident(a, i, h);
+        id[i] = xstrdup(h);
+    }
+    int *map = map_idents(id, a->n, b);
+    for (int i = 0; i < a->n; i++) free(id[i]);
+    free(id);
+    if (!map) return -1;
+    int bad = 0;
+    for (int i = 0; i < a->n; i++) {
+        fdt_t *x = dtbo_fdt(a, i), *y = dtbo_fdt(b, map[i]);
+        if (!x || !y || !node_same(x->root, y->root, 1)) bad++;
+    }
+    free(map);
+    return bad;
 }
 
 /* ============================================================== 应用 */
@@ -694,8 +910,10 @@ int prof_apply_section(rule_sec *sec, dtbo_t *d, buf_t *log)
                     }
                     break;
                 }
-                case OP_SET: {
+                case OP_SET:
+                case OP_SET_OPT: {
                     fdt_node *n = fdt_walk(sc.node, o->node_rel);
+                    if (!n && o->kind == OP_SET_OPT) break;
                     if (!n) {
                         if (log) buf_printf(log, "  条目%d 找不到节点 %s\n",
                                             i, o->node_rel ? o->node_rel : ".");
@@ -842,10 +1060,11 @@ static void each_check_cb(fdt_node *n, void *ud)
     buf_free(&want);
 }
 
-/* 生效判定按「段里每一条 set/each/rm 是否都已是目标状态」来算。
+/* 按「段里每一条 set/each/rm 是否都已是目标状态」来算。
    不能只看 verify：那一条是规则生成时挑的见证属性，可能本来就等于原厂值
-   （于是原厂也报生效），也可能整段压根没有 verify（于是永远报未生效）。 */
-int prof_section_active(rule_sec *sec, dtbo_t *d)
+   （于是原厂也报生效），也可能整段压根没有 verify（于是永远报未生效）。
+   标签在所有条目里都解析不到时返回 SEC_ABSENT，表示本机没有这项功能的落点。 */
+sec_state prof_section_state(rule_sec *sec, dtbo_t *d)
 {
     int checked = 0, good = 0;
     for (rule_target *t = sec->targets; t; t = t->next) {
@@ -861,6 +1080,11 @@ int prof_section_active(rule_sec *sec, dtbo_t *d)
                     if (p && p->len >= 4) vars_set(&vars, o->var, rd_be32(p->data));
                     break;
                 }
+                case OP_SET_OPT:
+                    if (!fdt_walk(sc.node, o->node_rel)) break;   /* 本机没有该节点，不计入 */
+                    checked++;
+                    if (verify_one(&sc, o, &vars)) good++;
+                    break;
                 case OP_SET:
                 case OP_VERIFY:
                     checked++;
@@ -893,5 +1117,6 @@ int prof_section_active(rule_sec *sec, dtbo_t *d)
             vars_free(&vars);
         }
     }
-    return checked > 0 && good == checked;
+    if (!checked) return SEC_ABSENT;
+    return good == checked ? SEC_ACTIVE : SEC_INACTIVE;
 }

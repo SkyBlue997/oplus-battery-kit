@@ -64,6 +64,8 @@
 
     <!-- ------------------------------------------------ 功能 -->
     <section id="view-features" class="view">
+      <div class="banner warn" id="dtbo-banner" hidden></div>
+
       <div class="card">
         <div class="card-hd">
           <h2>DTBO 功能</h2>
@@ -71,7 +73,7 @@
         </div>
         <div id="dtbo-list" class="switch-list"></div>
         <div class="apply-bar">
-          <span id="dirty-hint">没有待应用的改动</span>
+          <span id="dirty-hint">正在读取</span>
           <button id="apply" class="primary" type="button" disabled>应用并重启</button>
         </div>
       </div>
@@ -90,8 +92,8 @@
       <div class="card">
         <h2>恒压涓流参数</h2>
         <p class="hint">
-          这些值直接决定充电末段的电流控制。调整前请确认自己了解每一项的含义，
-          并按实际设备核实取值。
+          只在 UFCS 与 PPS 快充时起作用，SVOOC 不受影响。限流只会把电流往下压，
+          线材、温度等保护始终有效。默认值按机型给出，调整前请确认自己了解每一项的含义。
         </p>
         <div id="cv-form" class="form"></div>
         <div class="apply-bar">
@@ -115,15 +117,15 @@
         <h2>原厂快照</h2>
         <dl class="kv" id="snap"></dl>
         <div class="apply-bar">
-          <button id="revert" class="danger" type="button">全部还原为原厂</button>
+          <button id="revert" class="danger" type="button">还原为原厂</button>
         </div>
       </div>
       <div class="card">
         <h2>运行日志</h2>
         <pre id="syslog" class="log">--</pre>
       </div>
+    </section>
 
-</section>
     <!-- ------------------------------------------------ 关于 -->
     <section id="view-about" class="view">
       <div class="card">
@@ -152,7 +154,7 @@
         <p class="hint">
           可能导致电池加速衰减、鼓包、损坏乃至起火；充电控制异常、过充或过热；
           设备无法开机、数据丢失、硬件永久损坏；制造商保修失效。
-          温度与电流相关功能默认关闭，开启与否由你自行决定并承担后果。
+          温度墙与温度伪装默认关闭，功率解锁默认开启，是否启用由你自行决定并承担后果。
         </p>
         <p class="hint">
           在法律允许的最大范围内，作者不对因使用或无法使用本模块而产生的任何

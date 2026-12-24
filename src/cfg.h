@@ -19,6 +19,9 @@ const char *cfg_get(cfg_t *c, const char *key, const char *dflt);
 int         cfg_get_int(cfg_t *c, const char *key, int dflt);
 void        cfg_set(cfg_t *c, const char *key, const char *val);
 void        cfg_set_int(cfg_t *c, const char *key, int v);
+void        cfg_del(cfg_t *c, const char *key);
+/* 读 profiles/cv.conf，得到某机型的默认参数；文件缺失时返回空表 */
+cfg_t      *cfg_defaults(const char *dev);
 
 /* 路径工具，全部基于 g_root */
 char *obk_path(const char *rel);          /* 需 free */
@@ -28,5 +31,8 @@ char *obk_prof_dir(void);                 /* profile 目录，默认与可执行
 
 /* 分区路径 */
 char *dtbo_partition(void);
+
+/* 整理旧版本留下的配置，只做一次。返回改动的项数 */
+int cfg_migrate(cfg_t *c);
 
 #endif

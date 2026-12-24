@@ -3,6 +3,7 @@
 
 [chg_boost]
   title    UFCS 150W/13.7A 与 PPS 6.5A
+  witness
   default  on
   node     &oplus_cpa
   set      oplus,protocol_list = <0x04 0x96 0x03 0x78 0x02 0x55 0x01 0x24 0x05 0x24>
@@ -286,6 +287,7 @@
 
 [ddrc]
   title    解除深放降容
+  witness
   desc     深放计数不再累积，放电截止电压固定在地板值，不再按截止电压修正 FCC
   default  on
   warn     电池被允许放到更低电压，长期如此会加速容量衰减

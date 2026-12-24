@@ -18,6 +18,7 @@
 #define EX_CHECK_HARD  11   /* 校验未通过，硬阻断 */
 #define EX_NEED_STOCK  20   /* 缺 dtbo_stock.img */
 #define EX_NO_SNAP     21   /* 快照缺失或版本不符 */
+#define EX_DIRTY_BASE  22   /* 分区已被改过，且找不到可信的原厂基线 */
 #define EX_UNSUPPORTED 30   /* 机型不支持 */
 
 /* ---- 全局选项 ---- */
@@ -27,6 +28,8 @@ extern int   g_quiet;
 extern const char *g_root;      /* /data 根，测试时可重定向 */
 extern const char *g_dtbo_path; /* 指定 dtbo 文件，替代分区 */
 extern const char *g_profdir;   /* profile 目录 */
+extern const char *g_sysroot;   /* /sys 与 /proc 的前缀，仅测试用 */
+extern const char *g_bakdir;    /* 救砖备份目录，默认内置存储 obk_backup */
 
 /* ---- 日志 ---- */
 void info(const char *fmt, ...);
@@ -84,11 +87,13 @@ static inline void wr_be64(void *p, uint64_t v) {
 /* ---- 文件 ---- */
 int    file_read(const char *path, buf_t *out);       /* 0 成功 */
 int    file_write(const char *path, const void *p, size_t n);
+int    file_replace(const char *path, const void *p, size_t n); /* 写临时文件再改名 */
 int    file_exists(const char *path);
 long   file_size(const char *path);
 int    mkdir_p(const char *path);
 char  *path_join(const char *a, const char *b);
-char  *read_line_file(const char *path);              /* 读首行，去尾空白 */
+char  *read_line_file(const char *path);              /* 读首行，去首尾空白，需 free */
+char  *sys_path(const char *abs);                     /* 内核节点路径，需 free */
 
 /* 分区读写：走块设备时用 O_SYNC 并回读校验 */
 int    part_read(const char *path, buf_t *out);

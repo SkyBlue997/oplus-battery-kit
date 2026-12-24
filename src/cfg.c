@@ -69,7 +69,7 @@ int cfg_save(cfg_t *c)
     for (cfg_item *i = c->items; i; i = i->next)
         buf_printf(&b, "%s=%s\n", i->key, i->val);
     char *p = obk_path("config");
-    int rc = file_write(p, b.data, b.len);
+    int rc = file_replace(p, b.data, b.len);
     free(p);
     buf_free(&b);
     return rc;
@@ -121,4 +121,70 @@ void cfg_set_int(cfg_t *c, const char *key, int v)
     char t[16];
     snprintf(t, sizeof(t), "%d", v);
     cfg_set(c, key, t);
+}
+
+void cfg_del(cfg_t *c, const char *key)
+{
+    for (cfg_item **pp = &c->items; *pp; pp = &(*pp)->next) {
+        if (!str_eq((*pp)->key, key)) continue;
+        cfg_item *d = *pp;
+        *pp = d->next;
+        free(d->key); free(d->val); free(d);
+        return;
+    }
+}
+
+cfg_t *cfg_defaults(const char *dev)
+{
+    cfg_t *c = xcalloc(1, sizeof(cfg_t));
+    char *dir = obk_prof_dir(), *p = path_join(dir, "cv.conf");
+    free(dir);
+    buf_t b;
+    int rc = file_read(p, &b);
+    free(p);
+    if (rc != 0) return c;
+    buf_u8(&b, 0);
+    for (char *s = (char *)b.data; s && *s; ) {
+        char *nl = strchr(s, '\n');
+        if (nl) *nl = 0;
+        char *h = strchr(s, '#');
+        if (h) *h = 0;
+        int n = 0;
+        char **v = str_split(str_trim(s), ' ', &n);
+        if (n > 1 && (str_eq(v[0], "*") || str_eq(v[0], dev)))
+            for (int i = 1; i < n; i++) {
+                char *eq = strchr(v[i], '=');
+                if (eq) { *eq = 0; cfg_set(c, str_trim(v[i]), str_trim(eq + 1)); }
+            }
+        str_split_free(v, n);
+        s = nl ? nl + 1 : NULL;
+    }
+    buf_free(&b);
+    return c;
+}
+
+/* 配置格式版本。v1.0.1 及更早没有这一项 */
+#define CFG_SCHEMA 2
+
+int cfg_migrate(cfg_t *c)
+{
+    if (cfg_get_int(c, "schema", 0) >= CFG_SCHEMA) return 0;
+    int n = 0;
+    /* 协议开关过去写的是不存在的节点，关了也没有效果，还原时还会全部记成关闭。
+       现在真的会生效，直接沿用就等于替用户关掉了快充。 */
+    static const char *drop[] = { "proto_pps", "proto_ufcs", "proto_svooc", "lock_votes_ma", NULL };
+    for (int i = 0; drop[i]; i++) if (cfg_get(c, drop[i], NULL)) { cfg_del(c, drop[i]); n++; }
+    /* 旧界面会把全部恒压参数存下来。与当时的通用默认值相同的，改为跟随机型默认值 */
+    static const char *old[][2] = {
+        { "cv_vol_mv", "4565" }, { "cv_max_ma", "5000" }, { "cv_ufcs_max_ma", "9100" }, { "cv_pps_max_ma", "5000" },
+        { "cv_inc_step_ma", "100" }, { "cv_dec_step_ma", "100" }, { "cv_tc_vol_thr_mv", "4500" }, { "cv_tc_thr_soc", "98" },
+        { "cv_tc_full_ma", "400" }, { "cv_tc_vol_full_mv", "4485" }, { "cv_batt_full_thr_mv", "4570" },
+        { "cv_rise_quickstep_thr_mv", "4250" }, { "cv_rise_wait_thr_mv", "3800" }, { "cv_curr_inc_wait_cycles", "4" },
+        { "cv_loop_ms", "2000" }, { "fake_temp_milli_c", "36000" }, { NULL, NULL } };
+    for (int i = 0; old[i][0]; i++) {
+        const char *v = cfg_get(c, old[i][0], NULL);
+        if (v && str_eq(v, old[i][1])) { cfg_del(c, old[i][0]); n++; }
+    }
+    cfg_set_int(c, "schema", CFG_SCHEMA);
+    return n;
 }

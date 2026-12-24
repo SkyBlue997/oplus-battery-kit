@@ -3,6 +3,7 @@
 
 [chg_boost]
   title    UFCS 150W/13.7A 与 PPS 6.5A
+  witness
   default  on
   node     &oplus_cpa
   set      oplus,protocol_list = <0x04 0x96 0x03 0x78 0x02 0x55 0x01 0x24 0x05 0x24>
@@ -253,4 +254,4 @@
   title    显示真实电量
   default  on
   node     &oplus_chg_comm
-  set      smooth_strategy : oplus_spec,reserve_table_centipercent = <0x00 0x64 0x00 0x00 0x00 0x64>
+  set?     smooth_strategy : oplus_spec,reserve_table_centipercent = <0x00 0x64 0x00 0x00 0x00 0x64>

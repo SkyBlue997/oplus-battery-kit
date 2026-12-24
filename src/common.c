@@ -14,6 +14,8 @@ int   g_quiet = 0;
 const char *g_root = "/data/obk";
 const char *g_dtbo_path = NULL;
 const char *g_profdir = NULL;
+const char *g_sysroot = "";
+const char *g_bakdir = NULL;
 
 /* ------------------------------------------------------------ 日志 ---- */
 static void vlog(FILE *f, const char *pfx, const char *fmt, va_list ap)
@@ -170,6 +172,18 @@ int file_write(const char *path, const void *p, size_t n)
     return rc;
 }
 
+int file_replace(const char *path, const void *p, size_t n)
+{
+    size_t ln = strlen(path) + 8;
+    char *tmp = xmalloc(ln);
+    snprintf(tmp, ln, "%s.tmp", path);
+    int rc = file_write(tmp, p, n);
+    if (rc == 0 && rename(tmp, path) != 0) rc = -1;
+    if (rc != 0) unlink(tmp);
+    free(tmp);
+    return rc;
+}
+
 int mkdir_p(const char *path)
 {
     char *tmp = xstrdup(path);
@@ -203,9 +217,21 @@ char *read_line_file(const char *path)
     if (file_read(path, &b) != 0) return NULL;
     size_t i = 0;
     while (i < b.len && b.data[i] != '\n' && b.data[i] != '\r') i++;
-    char *s = xstrndup((char *)b.data, i);
+    char *s = b.len ? xstrndup((char *)b.data, i) : xstrdup("");
     buf_free(&b);
-    return str_trim(s);
+    /* str_trim 会跳过行首空白，返回的不是分配起点，调用方无法 free，故再拷一份 */
+    char *r = xstrdup(str_trim(s));
+    free(s);
+    return r;
+}
+
+/* 内核节点路径。测试时用 --sysroot 指到一棵假的 /sys 与 /proc */
+char *sys_path(const char *abs)
+{
+    size_t n = strlen(g_sysroot) + strlen(abs) + 1;
+    char *p = xmalloc(n);
+    snprintf(p, n, "%s%s", g_sysroot, abs);
+    return p;
 }
 
 /* 块设备用 stat 拿不到大小，需 lseek 到末尾 */
@@ -331,22 +357,30 @@ char *getprop(const char *key)
     return s;
 }
 
-/* 在 /proc/cmdline 与 /proc/bootconfig 中查 androidboot.<key> */
+/* 在 /proc/cmdline 与 /proc/bootconfig 中查 androidboot.<key>。
+   cmdline 写作 key=value，bootconfig 由内核输出为 key = "value"，两种都要认。 */
 static char *scan_kv(const char *path, const char *full)
 {
     buf_t b;
-    if (file_read(path, &b) != 0) return NULL;
+    char *sp = sys_path(path);
+    int rc = file_read(sp, &b);
+    free(sp);
+    if (rc != 0) return NULL;
     buf_u8(&b, 0);
     char *hay = (char *)b.data;
     size_t klen = strlen(full);
     char *ret = NULL;
     for (char *p = hay; *p; p++) {
         if ((p == hay || isspace((unsigned char)p[-1])) &&
-            strncmp(p, full, klen) == 0 && p[klen] == '=') {
-            char *v = p + klen + 1;
-            /* bootconfig 的值可能带引号 */
-            if (*v == '"') {
-                char *e = strchr(v + 1, '"');
+            strncmp(p, full, klen) == 0) {
+            char *v = p + klen;
+            int spaced = (*v == ' ');          /* 等号两侧带空格的是 bootconfig */
+            while (*v == ' ') v++;
+            if (*v != '=') continue;
+            v++;
+            while (spaced && *v == ' ') v++;   /* cmdline 的空值不能吞掉下一个参数 */
+            if (*v == '"' || *v == '\'') {
+                char *e = strchr(v + 1, *v);
                 if (e) { ret = xstrndup(v + 1, (size_t)(e - v - 1)); break; }
             }
             size_t n = 0;

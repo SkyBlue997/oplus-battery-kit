@@ -276,3 +276,27 @@
   set      oplus,reserve_dis_soc = <0>
   set?     smooth_strategy : oplus_spec,reserve_table_centipercent = <0x00 0x64 0x00 0x00 0x00 0x64>
   verify   oplus,reserve_chg_soc == <0>
+
+# 与通用规则不同，整段覆盖。官方地板是 3000，调到 2800，配套的关机阈值也要一起降
+[ddrc]
+  title    解除深放降容
+  desc     深放计数不再累积，放电截止电压固定在地板值，不再按截止电压修正 FCC
+  default  on
+  warn     截止电压从 3.0V 降到 2.8V，低于官方下限，长期如此会加速容量衰减
+  node     &oplus_mms_gauge
+  set      deep_spec,uv_thr     = <2800>
+  set      deep_spec,count_thr  = <0>
+  set      deep_spec,vbat_soc   = <0>
+  set      deep_spec,count_step = <0 0 0>
+  witness  deep_spec,count_step == <0 0 0>
+  set      deep_spec,term_coeff = <0 0 0>
+  each     ddrc_strategy*/strategy_ratio_range_* : strategy_temp_* = <0 2800 2800 0>
+  verify   deep_spec,uv_thr == <2800>
+  verify   deep_spec,count_step == <0 0 0>
+  verify   deep_spec,term_coeff == <0 0 0>
+  node     &oplus_chg_comm
+  set      oplus_spec,volt_of_fast_drop_soc_1   = <2700>
+  set      oplus_spec,vbat_uv_thr_mv            = <2800>
+  set      oplus_spec,vbat_charging_uv_thr_mv   = <2700>
+  set      oplus,chg_shutdown_max_mv            = <2800>
+  verify   oplus_spec,vbat_uv_thr_mv == <2800>

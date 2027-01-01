@@ -285,19 +285,39 @@
   set      oplus,chg_shutdown_max_mv = <0xaf0>
   verify   oplus_spec,fv-mv == <0x119e 0x119e 0x119e 0x119e 0x119e 0x119e 0x119e 0x119e 0x1185>
 
+# 与通用规则不同，整段覆盖。驱动按电池型号选子节点，x24 与 x23 要分别处理
 [ddrc]
   title    解除深放降容
-  witness
   desc     深放计数不再累积，放电截止电压固定在地板值，不再按截止电压修正 FCC
   default  on
-  warn     电池被允许放到更低电压，长期如此会加速容量衰减
+  warn     截止电压从 3.0V 降到 2.8V，低于官方下限，长期如此会加速容量衰减
   node     &oplus_mms_gauge
-  prefer   silicon_p_x24
+  set      deep_spec,curr_max_ma   = <15000>
+  set      deep_spec,curr_limit_ma = <14420>
+  verify   deep_spec,curr_max_ma == <15000>
+  node     &oplus_mms_gauge
+  prefer   silicon_p_x23
   read     $uv = deep_spec,uv_thr
   set      deep_spec,count_thr  = <0>
   set      deep_spec,vbat_soc   = <0>
   set      deep_spec,count_step = <0 0 0>
+  witness  deep_spec,count_step == <0 0 0>
   set      deep_spec,term_coeff = <0 0 0>
-  each     ddrc_strategy/strategy_ratio_range_* : strategy_temp_* = <0 $uv $uv 0>
+  each     ddrc_strategy*/strategy_ratio_range_* : strategy_temp_* = <0 $uv $uv 0>
+  verify   deep_spec,count_step == <0 0 0>
+  verify   deep_spec,term_coeff == <0 0 0>
+  node     &oplus_mms_gauge
+  prefer   silicon_p_x24
+  set      deep_spec,curr_max_ma      = <15000>
+  set      deep_spec,curr_limit_ma    = <13700>
+  set      deep_spec,curr_limit_ratio = <0 0 0 0>
+  set      deep_spec,uv_thr           = <2800>
+  set      deep_spec,count_thr  = <0>
+  set      deep_spec,vbat_soc   = <0>
+  set      deep_spec,count_step = <0 0 0>
+  witness  deep_spec,count_step == <0 0 0>
+  set      deep_spec,term_coeff = <0 0 0>
+  each     ddrc_strategy*/strategy_ratio_range_* : strategy_temp_* = <0 2800 2800 0>
+  verify   deep_spec,uv_thr == <2800>
   verify   deep_spec,count_step == <0 0 0>
   verify   deep_spec,term_coeff == <0 0 0>

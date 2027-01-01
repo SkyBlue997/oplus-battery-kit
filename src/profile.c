@@ -163,7 +163,7 @@ static int parse_file(ruleset *rs, const char *path)
         else if (str_eq(kw, "force"))     sec->force = 1;
         else if (str_eq(kw, "reboot"))    sec->reboot = str_eq(rest, "no") ? 0 : 1;
         else if (str_eq(kw, "kind"))      sec->runtime = str_eq(rest, "runtime");
-        else if (str_eq(kw, "witness"))   sec->witness = 1;
+        else if (str_eq(kw, "witness") && !*rest) sec->witness = 1;
         else if (str_eq(kw, "node")) {
             tgt = target_new(sec);
             tgt->label = xstrdup(rest[0] == '&' ? rest + 1 : rest);
@@ -192,14 +192,15 @@ static int parse_file(ruleset *rs, const char *path)
             o->name = xstrdup(str_trim(eq + 1));
         }
         else if (str_eq(kw, "set") || str_eq(kw, "set?") ||
-                 str_eq(kw, "each") || str_eq(kw, "verify")) {
+                 str_eq(kw, "each") || str_eq(kw, "verify") || str_eq(kw, "witness")) {
             if (!tgt) { err("%s:%d %s 出现在 node 之前", path, line, kw); bad++; goto next; }
             op_kind k = str_eq(kw, "set")  ? OP_SET :
                         str_eq(kw, "set?") ? OP_SET_OPT :
-                        str_eq(kw, "each") ? OP_EACH : OP_VERIFY;
+                        str_eq(kw, "each") ? OP_EACH :
+                        str_eq(kw, "verify") ? OP_VERIFY : OP_WITNESS;
             char *r2 = rest;
-            if (k == OP_VERIFY) {
-                /* verify 用 ==，先归一成 = */
+            if (k == OP_VERIFY || k == OP_WITNESS) {
+                /* 断言用 ==，先归一成 = */
                 char *dbl = strstr(rest, "==");
                 if (dbl) { memmove(dbl, dbl + 1, strlen(dbl + 1) + 1); }
             }
@@ -336,6 +337,15 @@ static int eval_value(const char *txt, varmap *vars, buf_t *out)
                 return -1;
             }
             free(nm);
+            /* $变量 后面可以紧跟 +N 或 -N */
+            if ((*p == '+' || *p == '-') && isdigit((unsigned char)p[1])) {
+                int neg = *p++ == '-';
+                char *end = NULL;
+                uint32_t n = (uint32_t)strtoul(p, &end, 10);
+                p = end;
+                if (neg && n > v) { err("$变量 减出了负数"); buf_free(out); return -1; }
+                v = neg ? v - n : v + n;
+            }
         } else {
             char *end = NULL;
             unsigned long long n = strtoull(p, &end, 0);
@@ -804,11 +814,29 @@ void prof_add_marker(dtbo_t *d)
     }
 }
 
+static int verify_one(scope *sc, rule_op *o, varmap *vars);
+
+/* 段里任意一条 witness 断言在任意条目上成立 */
+static int witness_hit(rule_sec *s, dtbo_t *d)
+{
+    for (rule_target *t = s->targets; t; t = t->next) {
+        for (rule_op *o = t->ops; o; o = o->next) {
+            if (o->kind != OP_WITNESS) continue;
+            for (int i = 0; i < d->n; i++) {
+                scope sc;
+                varmap vars; memset(&vars, 0, sizeof(vars));
+                if (resolve_target(d, i, t, &sc) == 0 && verify_one(&sc, o, &vars)) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int prof_looks_modified(ruleset *rs, dtbo_t *d, const char *dev)
 {
     for (rule_sec *s = rs->secs; s; s = s->next) {
-        if (s->runtime || !s->witness || !rules_applies(s, dev)) continue;
-        if (prof_section_active(s, d)) return 1;
+        if (s->runtime || !rules_applies(s, dev)) continue;
+        if (witness_hit(s, d) || (s->witness && prof_section_active(s, d))) return 1;
     }
     return 0;
 }
@@ -936,7 +964,8 @@ int prof_apply_section(rule_sec *sec, dtbo_t *d, buf_t *log)
                     applyctx c = { d, &sc, o, &vars, log, 0, 0 };
                     fdt_walk_glob(sc.node, o->node_rel, each_apply_cb, &c);
                     if (c.fail) hard_fail += c.fail;
-                    if (c.count == 0) {
+                    /* 直接写在本节点上的 each 本来就是「有才改」，没有不用提示 */
+                    if (c.count == 0 && o->node_rel) {
                         if (log) buf_printf(log, "  条目%d each 未命中 %s:%s\n",
                                             i, o->node_rel ? o->node_rel : ".", o->name);
                     }
@@ -974,6 +1003,7 @@ int prof_apply_section(rule_sec *sec, dtbo_t *d, buf_t *log)
                     break;
                 }
                 case OP_VERIFY:
+                case OP_WITNESS:
                     break;
                 }
             }
@@ -1112,6 +1142,8 @@ sec_state prof_section_state(rule_sec *sec, dtbo_t *d)
                     str_split_free(parts, nn);
                     break;
                 }
+                case OP_WITNESS:
+                    break;
                 }
             }
             vars_free(&vars);

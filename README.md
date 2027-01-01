@@ -171,13 +171,14 @@ fastboot flash dtbo_a dtbo_<机型>_<版本号>_<校验码>.img
 [ddrc]
   title    解除深放降容
   default  on
-  witness                              # 原厂内容不可能满足本段
   node     &oplus_mms_gauge
   prefer   silicon_p_*                 # 有电芯子节点就改子节点
   read     $uv = deep_spec,uv_thr      # 现场读原厂地板值
   set      deep_spec,count_step = <0 0 0>
+  witness  deep_spec,count_step == <0 0 0>   # 原厂内容不可能满足
   set      deep_spec,term_coeff = <0 0 0>
-  each     ddrc_strategy/strategy_ratio_range_* : strategy_temp_* = <0 $uv $uv 0>
+  each     ddrc_strategy*/strategy_ratio_range_* : strategy_temp_* = <0 $uv $uv 0>
+  each     oplus_spec,term_volt = <$uv $uv-1 $uv-2>
   verify   deep_spec,count_step == <0 0 0>
 ```
 
@@ -192,9 +193,10 @@ fastboot flash dtbo_a dtbo_<机型>_<版本号>_<校验码>.img
 | `each [路径 :] 通配 = 值` | 批量设置，仅改已存在的 |
 | `rm` / `rm?` | 删除子节点，`rm?` 在不存在时跳过 |
 | `verify 属性 == 值` | 读回断言，须与对应的 `set` 处在同一个 `node` 下 |
-| `witness` | 标记本段可用来识别「分区已被改动过」 |
+| `witness 属性 == 值` | 原厂内容不可能满足的断言，成立即认为「分区已被改动过」；不带参数时整段成立才算 |
 
 值的写法：`<数组>`（十进制或 `0x`）、`"字符串"`、`!`（空属性）。
+数组里可以使用 `read` 读到的变量，也可以写成 `$uv-1`、`$uv+10`。
 冒号分隔子节点路径与属性名，因为两者都可能含逗号。
 规则文件有任何语法错误都会整份拒绝加载，并指出文件与行号。
 
@@ -309,7 +311,8 @@ host 与 arm64 两个目标在 `-Wall -Wextra -Wshadow` 下均无告警。
 | 规则引擎 | 快照、应用、读回校验、关闭后基线重建、整体还原、被删子树完整回填 |
 | AVB 写入路径 | 造带 footer 的镜像，走 graft 与 selfsign 各应用一次并独立验签 |
 | 官方 dtbo 镜像 | 首装、覆盖安装、系统更新、快照损坏、还原等场景，还原结果与官方镜像逐字节比对 |
-| 官方设备树 | 全部 8 个机型用厂商开源的设备树生成 dtbo，各功能逐一写入并还原 |
+| 官方设备树 | 全部 8 个机型用厂商开源的设备树生成 dtbo，各功能逐一写入并还原，逐项核对最终数值 |
+| 截止电压 | 按官方驱动的取值逻辑，从写入后的设备树推算实际放电截止电压，覆盖各温度、深放次数与电池型号 |
 | 安装流程 | 在 arm64 容器里用 KernelSU 与 Magisk 的官方安装脚本刷入真实的包，覆盖每条选择路径、中途取消、从旧版升级、救砖包 |
 | WebUI | 真实页面接真实程序，覆盖应用、还原、系统更新、失败提示、快速连点 |
 | 恒压守护 | 接充电模型闭环运行，核对换算后的限流值、最高电压、判满与释放 |
@@ -321,6 +324,7 @@ host 与 arm64 两个目标在 `-Wall -Wextra -Wshadow` 下均无告警。
 ## 十一、风险
 
 - 电池被允许放到更低电压，长期如此会加速容量衰减。这是拿寿命换可用容量。
+  其中 PKR110、PKU110 与 RMX5010 会把放电截止电压从官方的 3.0V 降到 2.8V，低于官方下限。
 - 温度墙与大电流会显著增加发热与电池负荷。功率解锁在推荐配置中默认开启，温度墙默认关闭，请自行评估。
 - 写 dtbo 分区有变砖风险。务必先把救砖备份拷到电脑。
 - 系统更新后 dtbo 会被覆盖，需要在 WebUI 里重新应用。开机自检会在管理器里提示。

@@ -11,8 +11,10 @@
 #   each   [路径 :] 属性通配 = 值  仅改写已存在的属性
 #   rm  / rm?       删除子节点，rm? 表示不存在则跳过
 #   verify 属性 == 值               写入前的读回断言，必须与对应的 set 处在同一个 node 下
-#   witness                         原厂内容不可能满足本段；满足即说明分区被改过
+#   witness 属性 == 值              原厂内容不可能满足的断言；成立即说明分区被改过
+#   witness                         不带参数时，整段都成立才算
 #   值：<数组> 十进制或 0x 十六进制；"字符串"；! 表示空属性
+#       数组里可以用 $变量，也可以写 $变量+N、$变量-N
 
 # ---------------------------------------------------------------- 强制段
 
@@ -43,15 +45,19 @@
   desc     深放计数不再累积，放电截止电压固定在地板值，不再按截止电压修正 FCC
   default  on
   warn     电池被允许放到更低电压，长期如此会加速容量衰减
-  witness
   node     &oplus_mms_gauge
   prefer   silicon_p_*
   read     $uv = deep_spec,uv_thr
   set      deep_spec,count_thr  = <0>
   set      deep_spec,vbat_soc   = <0>
   set      deep_spec,count_step = <0 0 0>
+  witness  deep_spec,count_step == <0 0 0>
   set      deep_spec,term_coeff = <0 0 0>
-  each     ddrc_strategy/strategy_ratio_range_* : strategy_temp_* = <0 $uv $uv 0>
+  # 有的机型有两块电量计，曲线分别在 ddrc_strategy 与 ddrc_strategy_1
+  each     ddrc_strategy*/strategy_ratio_range_* : strategy_temp_* = <0 $uv $uv 0>
+  # 部分机型另有三级截止电压，驱动会拿它的第一级和曲线取较大值，不一起改就降不下来。
+  # 三级不能写成相同的值：差值为 0 时驱动会套用默认差值，第三级会比地板低 150mV
+  each     oplus_spec,term_volt = <$uv $uv-1 $uv-2>
   verify   deep_spec,count_step == <0 0 0>
   verify   deep_spec,term_coeff == <0 0 0>
 

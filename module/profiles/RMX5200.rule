@@ -253,3 +253,32 @@
   node     &oplus_chg_comm
   set      oplus,reserve_chg_soc = <0x00>
   verify   oplus,reserve_chg_soc == <0x00>
+
+# 与通用规则不同，整段覆盖。主节点与电池子节点都要改，驱动用哪个取决于电池型号
+[ddrc]
+  title    解除深放降容
+  desc     深放计数不再累积，放电截止电压固定在地板值，不再按截止电压修正 FCC
+  default  on
+  warn     电池被允许放到更低电压，长期如此会加速容量衰减
+  node     &oplus_mms_gauge
+  read     $uv = deep_spec,uv_thr
+  set      deep_spec,count_thr  = <0>
+  set      deep_spec,vbat_soc   = <0>
+  set      deep_spec,count_step = <0 0 0>
+  witness  deep_spec,count_step == <0 0 0>
+  set      deep_spec,term_coeff = <0 0 0>
+  each     ddrc_strategy*/strategy_ratio_range_* : strategy_temp_* = <0 $uv $uv 0>
+  each     oplus_spec,term_volt = <$uv $uv-1 $uv-2>
+  verify   deep_spec,count_step == <0 0 0>
+  verify   deep_spec,term_coeff == <0 0 0>
+  node     &oplus_mms_gauge
+  prefer   silicon_p_*
+  read     $uv = deep_spec,uv_thr
+  set      deep_spec,count_thr  = <0>
+  set      deep_spec,vbat_soc   = <0>
+  set      deep_spec,count_step = <0 0 0>
+  witness  deep_spec,count_step == <0 0 0>
+  set      deep_spec,term_coeff = <0 0 0>
+  each     ddrc_strategy*/strategy_ratio_range_* : strategy_temp_* = <0 $uv $uv 0>
+  verify   deep_spec,count_step == <0 0 0>
+  verify   deep_spec,term_coeff == <0 0 0>

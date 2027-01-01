@@ -276,7 +276,6 @@
 
 [ddrc]
   title    解除深放降容
-  witness
   desc     深放计数不再累积，放电截止电压固定在地板值，不再按截止电压修正 FCC
   default  on
   warn     电池被允许放到更低电压，长期如此会加速容量衰减
@@ -286,6 +285,7 @@
   set      deep_spec,count_thr  = <0>
   set      deep_spec,vbat_soc   = <0>
   set      deep_spec,count_step = <0 0 0>
+  witness  deep_spec,count_step == <0 0 0>
   set      deep_spec,term_coeff = <0 0 0>
   each     ddrc_strategy/strategy_ratio_range_* : strategy_temp_* = <0 $uv $uv 0>
   verify   deep_spec,count_step == <0 0 0>

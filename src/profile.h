@@ -12,6 +12,7 @@ typedef enum {
     OP_RM,          /* 删除子节点，必须存在       */
     OP_RM_OPT,      /* 删除子节点，不存在则跳过   */
     OP_VERIFY,      /* 读回断言                   */
+    OP_WITNESS,     /* 原厂内容不可能满足的断言，只用来识别分区是否被改过 */
     OP_READ         /* 读属性首个 cell 到变量     */
 } op_kind;
 
@@ -107,7 +108,7 @@ int  prof_strip_marker(dtbo_t *d);
 int  prof_has_marker(dtbo_t *d);
 void prof_add_marker(dtbo_t *d);
 
-/* 带 witness 的段若已全部成立，说明这份 dtbo 不是原厂内容 */
+/* 有 witness 断言成立，或带 witness 标记的段已全部成立，说明这份 dtbo 不是原厂内容 */
 int prof_looks_modified(ruleset *rs, dtbo_t *d, const char *dev);
 
 /* 按身份配对后逐条目比较内容（忽略 model 与属性、子节点的先后顺序），
